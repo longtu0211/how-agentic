@@ -1,3 +1,5 @@
+# 【读】文件地图（3-3 verify_run.py）：离线审计 —— 不重跑模型，只检查产物自洽：源码/资产哈希、token 路径、每个位置的 logits 指标、缓存形状与字节数
+# 【读】读法：audit(out) 是一整条断言链；verify() 负责写 verification.json
 """Offline audit of all saved logit vectors, token paths, cache shapes and byte counts."""
 import argparse
 import hashlib
@@ -15,8 +17,10 @@ def sha(path):
     return digest.hexdigest()
 
 
+# 【读】核心审计函数：读 manifest / inputs / measurements / logits.npz 逐项校验
 def audit(out):
     out=Path(out); manifest=read(out/'manifest.json'); source=out/'sources'
+    # 【读】哈希与身份：run 必须 complete，源码快照/产物 sha256 对得上 manifest，资产与模型 profile 身份一致
     assert manifest['status']=='complete','Incomplete run'
     for name,digest in manifest['sources'].items():assert sha(source/name)==digest,'Source changed: '+name
     for name,digest in manifest['artifacts'].items():assert sha(out/name)==digest,'Artifact changed: '+name
@@ -25,9 +29,11 @@ def audit(out):
     assert assets['files']['model.safetensors']['sha256']==manifest['model']['weight_sha256']
     for name in ['config.json','tokenizer.json','tokenizer_config.json','special_tokens_map.json']:
         assert sha(source/name)==assets['files'][name]['sha256'], 'Source asset changed'
+    # 【读】test split 必须有 freeze，且冻结时间不晚于运行时间（先冻结协议，再跑测试）
     if manifest['split']=='test':
         freeze=read(out/'freeze.json')
         assert freeze['files']==manifest['sources'] and freeze['frozen_at']<=manifest['created_at']
+    # 【读】回放环境与模型配置：eager / CPU / float32 / 线程数 / 确定性算法 / 模型未训练 / BOS token id
     protocol=read(source/'protocol.json'); cases=read(source/'cases.json')[manifest['split']]
     assert not manifest['model_training'] and manifest['actual_attention_implementation']=='eager'
     assert manifest['actual_parameter_devices']==['cpu'] and manifest['actual_parameter_dtypes']==['torch.float32']
@@ -39,17 +45,21 @@ def audit(out):
     bos_id=tokenizer.token_to_id(bos) if bos else None
     assert manifest['tokenizer_bos_token_id']==bos_id
     inputs=read(out/'inputs.json')
+    # 【读】按与实验相同的规则重算 token 序列，断言 inputs.json 里的 token 路径没被改
     for case in cases:
         body=tokenizer.encode(case['text'],add_special_tokens=False).ids
         n=case['prefix_tokens']+protocol['continuation_steps']
         expected=(([bos_id] if bos_id is not None else [])+body*(n//len(body)+2))[:n]
         assert inputs[case['id']]['token_ids']==expected and inputs[case['id']]['prefix_tokens']==case['prefix_tokens'],'Prescribed path changed'
+    # 【读】位置覆盖：(case, repeat, step) 必须完整、有序、不重不漏
     rows=read(out/'measurements.json')
     order=[(case['id'],rep,step) for case in cases for rep in range(1,protocol['repeats'][manifest['split']]+1) for step in range(protocol['continuation_steps']+1)]
     assert [(r['case_id'],r['repeat'],r['step']) for r in rows]==order,'Missing/duplicate positions'
     config=manifest['model_config']; count_passed=0; count_top=0; max_error=0; prefixes={}
+    # 【读】从 npz 加载每条 logits 向量：只允许出现 (每个位置 × full/cached) 这些键，不能多也不能少
     with np.load(out/'logits.npz',allow_pickle=False) as vectors:
         assert set(vectors.files)=={r['key']+'_'+method for r in rows for method in ['full','cached']}
+        # 【读】逐位置重算并核对整行记录：输入切片、位置、掩码、顺序、logits 的容差指标、缓存形状/字节、前缀哈希
         for row in rows:
             ids=inputs[row['case_id']]['token_ids']; initial=inputs[row['case_id']]['prefix_tokens']; n=initial+row['step']
             assert row['processed_tokens']==n and row['prediction_position_zero_based']==n
@@ -70,6 +80,7 @@ def audit(out):
                       'violations':int(np.sum(error>bound)),'full_top1':int(a.argmax()),'cached_top1':int(b.argmax()),'top1_equal':bool(a.argmax()==b.argmax())}
             assert all(row[k]==v for k,v in expected.items()),'Logit metric mismatch'
             count_passed+=expected['allclose'];count_top+=expected['top1_equal'];max_error=max(max_error,expected['max_absolute_error'])
+            # 【读】缓存形状与字节数校验：形状 [1, num_kv_heads, n, head_dim]，字节数 = 2(K/V) × 层数 × 元素数 × 4(float32)
             snapshot=row['cache']; head_dim=config['hidden_size']//config['num_attention_heads']
             expected_shape=[1,config['num_key_value_heads'],n,head_dim]
             expected_bytes=2*config['num_hidden_layers']*np.prod(expected_shape)*4
@@ -84,6 +95,7 @@ def audit(out):
             assert row['historical_prefix_preserved']==(snapshot['initial_prefix_sha256']==prefixes[key])
             assert all(t>0 for t in row['seconds'].values())
             assert all(value>0 for value in row['rss_after_forward_bytes'].values())
+    # 【读】返回审计摘要（通过位置数、容差内数量、top1 一致数、最大误差等）
     return {'status':'passed','positions':len(rows),'vocabulary_logits_per_position':config['vocab_size'],
             'within_tolerance':count_passed,'top1_equal':count_top,'maximum_absolute_error':max_error,
             'historical_prefix_preserved':sum(r['historical_prefix_preserved'] for r in rows),
@@ -91,6 +103,7 @@ def audit(out):
             'scope':'Saved-vector and record audit; model weights checked at execution, hardware timing not independently reproduced'}
 
 
+# 【读】verify()：成功/失败都写 verification.json，失败时继续抛给调用方
 def verify(out):
     out=Path(out)
     try: result=audit(out)
@@ -102,6 +115,7 @@ def verify(out):
     return result
 
 
+# 【读】CLI：python verify_run.py <run目录>，打印 JSON 审计结果
 if __name__=='__main__':
     parser=argparse.ArgumentParser(__doc__);parser.add_argument('run',type=Path);args=parser.parse_args()
     print(json.dumps(verify(args.run),ensure_ascii=False,indent=2))
