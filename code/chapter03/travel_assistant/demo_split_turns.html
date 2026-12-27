@@ -1,0 +1,413 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>split_turns 流转调试器</title>
+<style>
+  :root {
+    --bg: #0d1117; --panel: #161b22; --card: #1c232c; --line: #30363d;
+    --fg: #e6edf3; --muted: #8b949e; --blue: #58a6ff; --green: #3fb950;
+    --red: #f85149; --yellow: #d29922; --purple: #bc8cff; --orange: #ffa657;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 14px/1.5 "Segoe UI", "Microsoft YaHei", sans-serif;
+  }
+  code, pre, .mono { font-family: Consolas, "Cascadia Code", Monaco, monospace; }
+  header { padding: 18px 24px 12px; border-bottom: 1px solid var(--line); }
+  h1 { margin: 0 0 4px; font-size: 20px; }
+  header p { margin: 0; color: var(--muted); font-size: 13px; }
+  .toolbar {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
+    padding: 12px 24px; border-bottom: 1px solid var(--line); background: #11161d;
+  }
+  select, button, textarea {
+    background: var(--card); color: var(--fg); border: 1px solid var(--line);
+    border-radius: 6px; padding: 6px 10px; font: inherit;
+  }
+  button { cursor: pointer; }
+  button:hover { border-color: var(--blue); }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  button.primary { background: #1f6feb; border-color: #1f6feb; color: #fff; }
+  button.primary:hover { background: #388bfd; }
+  .controls { display: flex; gap: 8px; }
+  #counter { margin-left: auto; color: var(--muted); font-family: Consolas, monospace; }
+  .progress { height: 3px; background: var(--line); }
+  #progressBar { height: 100%; width: 0; background: var(--blue); transition: width .2s; }
+  main { display: grid; grid-template-columns: minmax(300px, 1fr) minmax(420px, 1.4fr); gap: 16px; padding: 16px 24px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; }
+  .panel h2 { margin: 0 0 12px; font-size: 14px; color: var(--muted); font-weight: 600; letter-spacing: .3px; }
+  .msg {
+    display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px;
+    border: 1px solid transparent; border-radius: 6px; cursor: pointer; margin-bottom: 4px;
+  }
+  .msg:hover { background: #1c232c; }
+  .msg.done { opacity: .72; }
+  .msg.current { background: #132844; border-color: var(--blue); opacity: 1; }
+  .msg.failed { background: #3a1618; border-color: var(--red); opacity: 1; }
+  .step-no { color: var(--muted); font-family: Consolas, monospace; width: 22px; flex: none; padding-top: 2px; }
+  .msg-body { min-width: 0; flex: 1; }
+  .role {
+    display: inline-block; font-family: Consolas, monospace; font-size: 11px;
+    padding: 1px 6px; border-radius: 4px; margin-right: 6px; font-weight: 600;
+  }
+  .role.system { background: #3b2a5a; color: var(--purple); }
+  .role.user { background: #163a5f; color: var(--blue); }
+  .role.assistant { background: #16402a; color: var(--green); }
+  .role.tool { background: #4a3216; color: var(--orange); }
+  .summary { color: var(--fg); word-break: break-all; font-size: 12.5px; }
+  .note {
+    padding: 10px 12px; border-radius: 6px; background: #1c232c;
+    border-left: 3px solid var(--blue); margin-bottom: 12px; font-size: 13px;
+  }
+  .note.error { border-left-color: var(--red); background: #3a1618; color: #ffb3b0; }
+  .note.start { border-left-color: var(--muted); }
+  .diff { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; font-size: 12px; }
+  .diff span { padding: 2px 8px; border-radius: 4px; font-family: Consolas, monospace; }
+  .diff .add { background: #14341f; color: var(--green); border: 1px solid #2ea043; }
+  .diff .del { background: #3a1618; color: var(--red); border: 1px solid #da3633; }
+  .diff .turn { background: #163a5f; color: var(--blue); border: 1px solid #1f6feb; }
+  .state-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; }
+  .card.wide { grid-column: 1 / -1; }
+  .card h3 { margin: 0 0 8px; font-size: 13px; color: var(--fg); }
+  .card h3 small { color: var(--muted); font-weight: 400; margin-left: 6px; }
+  pre { margin: 0; white-space: pre-wrap; word-break: break-all; font-size: 12px; color: var(--muted); }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; min-height: 22px; }
+  .chip {
+    font-family: Consolas, monospace; font-size: 12px; padding: 3px 8px;
+    border-radius: 4px; background: #3a2c10; border: 1px solid var(--yellow); color: #f2cc60;
+  }
+  .chip.new { background: #14341f; border-color: var(--green); color: var(--green); }
+  .empty { color: var(--muted); font-size: 12px; font-style: italic; }
+  .turn-block { border: 1px solid var(--line); border-radius: 6px; margin-bottom: 10px; overflow: hidden; }
+  .turn-head {
+    padding: 5px 10px; background: #212830; font-size: 12px; color: var(--muted);
+    display: flex; align-items: center; gap: 8px;
+  }
+  .turn-block.active .turn-head { background: #163a5f; color: var(--blue); }
+  .badge-new { font-size: 10px; padding: 0 5px; background: var(--green); color: #0d1117; border-radius: 3px; font-weight: 700; }
+  .turn-msgs { padding: 6px 8px; }
+  .turn-msg { display: flex; gap: 8px; align-items: baseline; padding: 3px 6px; border-radius: 4px; font-size: 12px; }
+  .turn-msg.just-added { background: #132844; outline: 1px solid var(--blue); }
+  .custom { margin: 0 24px 24px; }
+  textarea { width: 100%; height: 150px; resize: vertical; font-family: Consolas, monospace; font-size: 12px; }
+  .custom-foot { margin-top: 8px; display: flex; align-items: center; gap: 12px; }
+  #customMsg { color: var(--muted); font-size: 12px; }
+  #customMsg.err { color: var(--red); }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>split_turns 流转调试器</h1>
+  <p>逐步观察 <code>system</code> / <code>turns</code> / <code>pending</code> 的变化 · 逻辑对应 <code>context.py:72-108</code></p>
+</header>
+
+<div class="toolbar">
+  <select id="caseSelect"></select>
+  <div class="controls">
+    <button id="btnPrev">上一步</button>
+    <button id="btnNext" class="primary">下一步</button>
+    <button id="btnPlay">自动播放</button>
+    <button id="btnReset">重置</button>
+  </div>
+  <span id="counter"></span>
+</div>
+<div class="progress"><div id="progressBar"></div></div>
+
+<main>
+  <section class="panel">
+    <h2>消息流 messages（点击任意一条跳转）</h2>
+    <div id="messageList"></div>
+  </section>
+
+  <section class="panel">
+    <h2>当前状态</h2>
+    <div id="stepNote" class="note start"></div>
+    <div id="diffBox" class="diff"></div>
+    <div class="state-grid">
+      <div class="card">
+        <h3>system</h3>
+        <pre id="systemView"></pre>
+      </div>
+      <div class="card">
+        <h3>pending <small>已发出、待配对结果的 tool_call_id</small></h3>
+        <div id="pendingView" class="chips"></div>
+      </div>
+      <div class="card wide">
+        <h3>turns <small>以 user 消息分轮；工具请求与结果必须同轮成对</small></h3>
+        <div id="turnsView"></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<section class="panel custom">
+  <h2>自定义消息序列（JSON，可直接粘贴调试）</h2>
+  <textarea id="customJson" spellcheck="false"></textarea>
+  <div class="custom-foot">
+    <button id="btnRunCustom" class="primary">运行自定义</button>
+    <span id="customMsg"></span>
+  </div>
+</section>
+
+<script>
+const CASES = {
+  "合法：2 轮对话 + 并行工具调用": [
+    {"role": "system", "content": "你是旅行助手"},
+    {"role": "user", "content": "帮我查北京天气和到上海的高铁"},
+    {"role": "assistant", "content": null, "tool_calls": [
+      {"id": "call_1", "name": "get_weather", "arguments": {"city": "北京"}},
+      {"id": "call_2", "name": "query_train", "arguments": {"from": "北京", "to": "上海"}}
+    ]},
+    {"role": "tool", "tool_call_id": "call_2", "content": "G1 08:00 有票"},
+    {"role": "tool", "tool_call_id": "call_1", "content": "晴 25℃"},
+    {"role": "assistant", "content": "北京晴25℃，G1有票"},
+    {"role": "user", "content": "那就订 G1 吧"}
+  ],
+  "非法：system 不在开头": [
+    {"role": "system", "content": "你是旅行助手"},
+    {"role": "user", "content": "查天气"},
+    {"role": "system", "content": "后来才加的系统提示"}
+  ],
+  "非法：第一条不是 user": [
+    {"role": "assistant", "content": "你好"}
+  ],
+  "非法：工具请求没给全结果就开新一轮": [
+    {"role": "user", "content": "查天气"},
+    {"role": "assistant", "content": null, "tool_calls": [
+      {"id": "c1", "name": "get_weather", "arguments": {}}
+    ]},
+    {"role": "user", "content": "顺便查高铁"}
+  ],
+  "非法：tool 结果的 id 找不到对应请求": [
+    {"role": "user", "content": "查天气"},
+    {"role": "tool", "tool_call_id": "unknown", "content": "晴"}
+  ],
+  "非法：pending 未清空时 assistant 又发言": [
+    {"role": "user", "content": "查天气"},
+    {"role": "assistant", "content": null, "tool_calls": [
+      {"id": "c1", "name": "get_weather", "arguments": {}}
+    ]},
+    {"role": "assistant", "content": "我先说一句"}
+  ],
+  "非法：tool_calls 的 id 重复": [
+    {"role": "user", "content": "查天气"},
+    {"role": "assistant", "content": null, "tool_calls": [
+      {"id": "c1", "name": "get_weather", "arguments": {}},
+      {"id": "c1", "name": "query_train", "arguments": {}}
+    ]}
+  ],
+  "非法：消息流结尾仍有 pending": [
+    {"role": "user", "content": "查天气"},
+    {"role": "assistant", "content": null, "tool_calls": [
+      {"id": "c1", "name": "get_weather", "arguments": {}}
+    ]}
+  ]
+};
+
+const clone = x => JSON.parse(JSON.stringify(x));
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+function summarize(msg) {
+  if (msg.tool_calls && msg.tool_calls.length) {
+    return "tool_calls: " + msg.tool_calls.map(c => `${c.id}(${c.name})`).join(", ");
+  }
+  const s = msg.content == null ? "" : (typeof msg.content === "string" ? msg.content : JSON.stringify(msg.content));
+  if (msg.tool_call_id) return `[${msg.tool_call_id}] ` + s;
+  return s.length > 100 ? s.slice(0, 100) + "…" : s;
+}
+
+// 与 context.py:72-108 一一对应，每个输入消息生成一个快照
+function trace(messages) {
+  const snaps = [];
+  let system = [], turns = [], pending = new Set();
+
+  for (let i = 0; i < messages.length; i++) {
+    const message = messages[i];
+    const role = message.role;
+    const info = {
+      step: i + 1, message, note: "", error: null,
+      addedPending: [], removedPending: [], newTurn: false,
+      turnIndex: -1, system: [], turns: [], pending: []
+    };
+    try {
+      if (role === "system") {
+        if (turns.length) throw new Error("系统消息应位于开头");
+        system.push(message);
+        info.note = "role=system → turns 为空，追加到 system 后 continue";
+      } else {
+        if (role === "user") {
+          if (pending.size) throw new Error("上一轮仍有未配对的工具请求");
+          turns.push([]);
+          info.newTurn = true;
+          info.note = "role=user → pending 为空，turns.append([]) 开启新轮";
+        }
+        if (!turns.length) throw new Error("交互必须从用户消息开始");
+        if (role === "tool") {
+          const callId = message.tool_call_id;
+          if (!pending.has(callId)) throw new Error("工具结果没有对应的请求");
+          pending.delete(callId);
+          info.removedPending.push(callId);
+          info.note = `role=tool → 命中 pending，remove(${JSON.stringify(callId)})`;
+        } else {
+          if (pending.size) throw new Error("工具请求尚未取得全部结果");
+          const calls = message.tool_calls || [];
+          const ids = calls.map(c => c.id);
+          if (new Set(ids).size !== ids.length || ids.some(id => typeof id !== "string" || !id)) {
+            throw new Error("调用标识缺失或重复");
+          }
+          ids.forEach(id => { pending.add(id); info.addedPending.push(id); });
+          if (role !== "user") {
+            info.note = calls.length
+              ? `role=assistant → 校验 id 合法，pending.update(${JSON.stringify(ids)})`
+              : "role=assistant → 无 tool_calls，pending 不变";
+          }
+        }
+        turns[turns.length - 1].push(message);
+        info.turnIndex = turns.length - 1;
+      }
+    } catch (e) {
+      info.error = e.message;
+      info.note = "抛出 ValueError：" + e.message + "（状态停在报错前）";
+    }
+    info.system = clone(system);
+    info.turns = clone(turns);
+    info.pending = Array.from(pending);
+    snaps.push(info);
+    if (info.error) break;
+  }
+
+  const halted = snaps.length > 0 && snaps[snaps.length - 1].error !== null;
+  if (!halted && pending.size) {
+    snaps.push({
+      step: messages.length + 1, message: null, isEndCheck: true, error: "工具请求尚未取得全部结果",
+      note: "循环结束 → 检查 pending 非空，抛出 ValueError：工具请求尚未取得全部结果（状态停在报错前）",
+      addedPending: [], removedPending: [], newTurn: false, turnIndex: -1,
+      system: clone(system), turns: clone(turns), pending: Array.from(pending)
+    });
+  }
+  return snaps;
+}
+
+const $ = id => document.getElementById(id);
+let snaps = [], index = 0, timer = null, messages = [];
+
+function stopPlay() {
+  if (timer) { clearInterval(timer); timer = null; }
+  $("btnPlay").textContent = "自动播放";
+}
+
+function render() {
+  const cur = index > 0 ? snaps[index - 1] : null;
+  $("counter").textContent = `${index} / ${snaps.length} 步`;
+  $("progressBar").style.width = (snaps.length ? index / snaps.length * 100 : 0) + "%";
+  $("btnPrev").disabled = index === 0;
+  $("btnNext").disabled = index >= snaps.length;
+
+  $("messageList").innerHTML = messages.map((m, i) => {
+    const step = i + 1;
+    const cls = cur && cur.error && cur.step === step ? "failed"
+      : cur && cur.step === step ? "current"
+      : cur && cur.step > step ? "done" : "";
+    return `<div class="msg ${cls}" data-step="${step}">
+      <span class="step-no">${step}</span>
+      <div class="msg-body"><span class="role ${m.role}">${m.role}</span>
+      <span class="summary">${esc(summarize(m))}</span></div></div>`;
+  }).join("");
+
+  const note = $("stepNote");
+  if (!cur) {
+    note.className = "note start";
+    note.textContent = "初始状态：system=[], turns=[], pending={}。点击「下一步」开始逐条处理消息。";
+  } else {
+    note.className = "note" + (cur.error ? " error" : "");
+    note.textContent = `步骤 ${cur.step}${cur.isEndCheck ? "（结束检查）" : ""}：${cur.note}`;
+  }
+
+  const diffs = [];
+  cur && cur.addedPending.forEach(id => diffs.push(`<span class="add">+ pending: ${esc(id)}</span>`));
+  cur && cur.removedPending.forEach(id => diffs.push(`<span class="del">- pending: ${esc(id)}</span>`));
+  if (cur && cur.newTurn) diffs.push(`<span class="turn">+ 新轮 turns[${cur.turnIndex}]</span>`);
+  $("diffBox").innerHTML = diffs.join("");
+
+  $("systemView").textContent = JSON.stringify(cur ? cur.system : [], null, 2);
+
+  const pending = cur ? cur.pending : [];
+  $("pendingView").innerHTML = pending.length
+    ? pending.map(id => `<span class="chip ${cur && cur.addedPending.includes(id) ? "new" : ""}">${esc(id)}</span>`).join("")
+    : '<span class="empty">{} 空</span>';
+
+  const turns = cur ? cur.turns : [];
+  $("turnsView").innerHTML = turns.length
+    ? turns.map((turn, ti) => {
+        const active = cur && cur.turnIndex === ti;
+        const isNew = active && cur.newTurn;
+        const rows = turn.map((m, mi) => {
+          const justAdded = active && mi === turn.length - 1 && !cur.error;
+          return `<div class="turn-msg ${justAdded ? "just-added" : ""}">
+            <span class="role ${m.role}">${m.role}</span>
+            <span class="summary">${esc(summarize(m))}</span></div>`;
+        }).join("");
+        return `<div class="turn-block ${active ? "active" : ""}">
+          <div class="turn-head">turns[${ti}] · 第 ${ti + 1} 轮 · ${turn.length} 条消息
+            ${isNew ? '<span class="badge-new">NEW</span>' : ""}</div>
+          <div class="turn-msgs">${rows}</div></div>`;
+      }).join("")
+    : '<span class="empty">[] 空（还没有用户消息）</span>';
+
+  $("messageList").querySelectorAll(".msg").forEach(el => {
+    el.onclick = () => { stopPlay(); index = Number(el.dataset.step); render(); };
+  });
+}
+
+function load(messagesData) {
+  stopPlay();
+  messages = clone(messagesData);
+  snaps = trace(messages);
+  index = 0;
+  render();
+}
+
+$("caseSelect").innerHTML = Object.keys(CASES).map(k => `<option>${esc(k)}</option>`).join("");
+$("customJson").value = JSON.stringify(CASES["合法：2 轮对话 + 并行工具调用"], null, 2);
+
+$("caseSelect").onchange = e => {
+  $("customJson").value = JSON.stringify(CASES[e.target.value], null, 2);
+  $("customMsg").textContent = "";
+  $("customMsg").className = "";
+  load(CASES[e.target.value]);
+};
+$("btnPrev").onclick = () => { stopPlay(); index = Math.max(0, index - 1); render(); };
+$("btnNext").onclick = () => { stopPlay(); index = Math.min(snaps.length, index + 1); render(); };
+$("btnReset").onclick = () => { stopPlay(); index = 0; render(); };
+$("btnPlay").onclick = () => {
+  if (timer) { stopPlay(); return; }
+  if (index >= snaps.length) index = 0;
+  $("btnPlay").textContent = "暂停";
+  timer = setInterval(() => {
+    if (index >= snaps.length) { stopPlay(); return; }
+    index++; render();
+  }, 900);
+};
+$("btnRunCustom").onclick = () => {
+  try {
+    const data = JSON.parse($("customJson").value);
+    if (!Array.isArray(data)) throw new Error("顶层必须是数组");
+    data.forEach((m, i) => { if (!m || typeof m.role !== "string") throw new Error(`第 ${i + 1} 条缺少 role`); });
+    $("customMsg").textContent = `已加载 ${data.length} 条消息`;
+    $("customMsg").className = "";
+    load(data);
+  } catch (e) {
+    $("customMsg").textContent = "JSON 解析失败：" + e.message;
+    $("customMsg").className = "err";
+  }
+};
+
+load(CASES["合法：2 轮对话 + 并行工具调用"]);
+</script>
+</body>
+</html>
